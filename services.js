@@ -1,12 +1,7 @@
 'use strict';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {
-  trySpawnCommandLine,
-  getDownloadsDir,
-  getDocumentsDir,
-} from './utils.js';
-// import { trySpawnCommandLine } from 'resource:///org/gnome/shell/misc/util.js';
+import { getDownloadsDir, getDocumentsDir } from './utils.js';
 
 import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
@@ -15,6 +10,10 @@ import Graphene from 'gi://Graphene';
 
 import { Clock } from './apps/clock.js';
 import { Calendar } from './apps/calendar.js';
+
+Gio._promisify(Gio.File.prototype, 'enumerate_children_async');
+Gio._promisify(Gio.FileEnumerator.prototype, 'next_files_async');
+Gio._promisify(Gio.FileEnumerator.prototype, 'close_async');
 
 // sync with animator
 const CANVAS_SIZE = 120;
@@ -126,7 +125,6 @@ export const Services = class {
 
     this._debounceCheckRecents();
 
-    //! ***services startup function are blocking calls. async these***
     this.checkTrash();
 
     this.checkNotifications();
@@ -164,6 +162,11 @@ export const Services = class {
       this._downloadsMonitor.disconnectObject(this);
       this._downloadsMonitor = null;
     }
+    if (!this.extension.downloads_icon) {
+      this._downloadFiles = null;
+      this._downloadFilesLength = 0;
+      return;
+    }
     this._downloadsUserDir = this.extension.downloads_path;
     let fn = this._downloadsUserDir
       ? Gio.File.new_for_path(this._downloadsUserDir)
@@ -188,7 +191,6 @@ export const Services = class {
         switch (eventType) {
           case Gio.FileMonitorEvent.CHANGED:
           case Gio.FileMonitorEvent.CREATED:
-          case Gio.FileMonitorEvent.MOVED_IN:
             return;
         }
         this._debounceCheckDownloads();
@@ -246,6 +248,14 @@ export const Services = class {
     return (GioUnix?.DesktopAppInfo ?? Gio.DesktopAppInfo).new_from_keyfile(kf);
   }
 
+  // Exec value for a desktop entry. Arguments may hold anything a volume label
+  // or file name can (quotes, newlines, %), none of which may reach the parser.
+  _desktopExec(argv) {
+    return this._escapeDesktopValue(
+      argv.map((a) => GLib.shell_quote(a).replace(/%/g, '%%')).join(' ')
+    );
+  }
+
   setupTrashIcon() {
     let open_app = 'nautilus --select';
     let content = `[Desktop Entry]\nVersion=1.0\nTerminal=false\nType=Application\nName=Trash\nExec=${open_app} trash:///\nIcon=user-trash\nStartupWMClass=trash-dash2dock-lite\nActions=trash;\n\n[Desktop Action trash]\nName=Empty Trash\nExec=gio trash --empty\nTerminal=false\n`;
@@ -255,10 +265,9 @@ export const Services = class {
 
   setupFolderIcon(name, title, icon, path) {
     let full_path = Gio.File.new_for_path(path).get_path();
-    let quoted_path = GLib.shell_quote(full_path);
-    let open_app = 'nautilus --select';
+    let open_exec = this._desktopExec(['nautilus', '--select', full_path]);
 
-    let content = `[Desktop Entry]\nVersion=1.0\nTerminal=false\nType=Application\nName=${title}\nExec=${open_app} ${quoted_path}\nIcon=${icon}\nStartupWMClass=${name}-dash2dock-lite\n`;
+    let content = `[Desktop Entry]\nVersion=1.0\nTerminal=false\nType=Application\nName=${title}\nExec=${open_exec}\nIcon=${icon}\nStartupWMClass=${name}-dash2dock-lite\n`;
     let appInfo = this._createAppInfoFromData(content);
     if (!this.folderApps) {
       this.folderApps = {};
@@ -297,20 +306,24 @@ export const Services = class {
     let appname = this._getMountAppName(mount);
     let location = mount.get_default_location();
     let fullpath = location?.get_path() || location?.get_uri() || '';
-    let quoted_path = GLib.shell_quote(fullpath);
     let icon = 'drive-harddisk-solidstate';
     if (mount.get_icon() && mount.get_icon().names) {
       icon =
         this.extension.lookup_icon_from_names(mount.get_icon().names) ?? icon;
     }
-    let mount_exec = 'echo "not implemented"';
-    let unmount_exec = `umount ${quoted_path}`;
+    let open_exec = this._desktopExec(['xdg-open', fullpath]);
+    let unmount_exec = this._desktopExec([
+      'gio',
+      'mount',
+      '-u',
+      location?.get_uri() || fullpath,
+    ]);
 
     // always rewrite: same root URI may come back with a new label/path
-    let content = `[Desktop Entry]\nVersion=1.0\nTerminal=false\nType=Application\nName=${label}\nExec=xdg-open ${quoted_path}\nIcon=${icon}\nStartupWMClass=${appname.replace(
+    let content = `[Desktop Entry]\nVersion=1.0\nTerminal=false\nType=Application\nName=${label}\nExec=${open_exec}\nIcon=${this._escapeDesktopValue(icon)}\nStartupWMClass=${appname.replace(
       /\.desktop$/,
       ''
-    )}\nActions=unmount;\n\n[Desktop Action mount]\nName=Mount\nExec=${mount_exec}\n\n[Desktop Action unmount]\nName=Unmount\nExec=${unmount_exec}\n`;
+    )}\nActions=unmount;\n\n[Desktop Action unmount]\nName=Unmount\nExec=${unmount_exec}\n`;
 
     let appInfo = this._createAppInfoFromData(content);
     if (!this.mountApps) {
@@ -389,95 +402,79 @@ export const Services = class {
     }
   }
 
-  emptyTrash() {
-    if (!this._trashDir) return;
-
-    let iter = null;
-    try {
-      iter = this._trashDir.enumerate_children(
-        'standard::*',
-        Gio.FileQueryInfoFlags.NONE,
-        this._cancellable ?? null
-      );
-      let info;
-      while ((info = iter.next_file(this._cancellable ?? null)) !== null) {
-        let child = iter.get_child(info);
-        try {
-          child.delete(this._cancellable ?? null);
-        } catch (e) {
-          if (
-            this._cancellable?.is_cancelled() ||
-            (e?.matches && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-          ) {
-            break;
-          }
-          console.error('d2da: services emptyTrash child delete', e);
-        }
-      }
-    } catch (e) {
-      if (
-        !this._cancellable?.is_cancelled() &&
-        !(e?.matches && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-      ) {
-        console.error('d2da: services emptyTrash', e);
-      }
-    } finally {
-      try {
-        iter?.close(null);
-      } catch {
-        // ignore close error
-      }
-    }
-
-    this.checkTrash();
-    this.extension?.animate?.({ refresh: true });
+  _isCancelled(e) {
+    return e?.matches && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED);
   }
 
-  checkTrash() {
-    if (!this.extension.trash_icon || !this._trashDir) return;
+  // A full Trash can take minutes; never delete from the compositor thread.
+  emptyTrash() {
+    const cancellable = this._cancellable;
+    try {
+      const proc = Gio.Subprocess.new(
+        ['gio', 'trash', '--empty'],
+        Gio.SubprocessFlags.NONE
+      );
+      proc.wait_async(cancellable ?? null, (p, res) => {
+        try {
+          p.wait_finish(res);
+        } catch (e) {
+          if (this._isCancelled(e)) return;
+          console.error('d2da: services emptyTrash', e);
+        }
+        if (cancellable?.is_cancelled()) return;
+        this.checkTrash();
+        this.extension?.animate?.({ refresh: true });
+      });
+    } catch (e) {
+      console.error('d2da: services emptyTrash', e);
+    }
+  }
 
+  async checkTrash() {
+    if (!this.extension.trash_icon || !this._trashDir) return;
+    if (this._checkingTrash) return;
+
+    this._checkingTrash = true;
+    const cancellable = this._cancellable ?? null;
     let iter = null;
     try {
-      iter = this._trashDir.enumerate_children(
-        'standard::*',
+      iter = await this._trashDir.enumerate_children_async(
+        Gio.FILE_ATTRIBUTE_STANDARD_NAME,
         Gio.FileQueryInfoFlags.NONE,
-        this._cancellable ?? null
+        GLib.PRIORITY_LOW,
+        cancellable
+      );
+      const files = await iter.next_files_async(
+        1,
+        GLib.PRIORITY_LOW,
+        cancellable
       );
       let prev = this.trashFull;
-      this.trashFull = iter.next_file(this._cancellable ?? null) != null;
+      this.trashFull = files.length > 0;
       if (prev != this.trashFull) {
         this.extension.animate({ refresh: true });
       }
-      return this.trashFull;
     } catch (e) {
-      if (
-        this._cancellable?.is_cancelled() ||
-        (e?.matches && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-      ) {
-        return this.trashFull;
+      if (!this._isCancelled(e)) {
+        console.error('d2da: services checkTrash', e);
       }
-      console.error('d2da: services checkTrash', e);
-      return this.trashFull;
     } finally {
-      try {
-        iter?.close(null);
-      } catch {
-        // ignore close error
-      }
+      this._checkingTrash = false;
+      iter?.close_async(GLib.PRIORITY_LOW, null).catch(() => {});
     }
   }
 
   async checkRecentFilesInFolder(path) {
-    console.log(`checking ${path}`);
     let maxs = [5, 8, 10, 12, 15, 20, 25];
     let max_recent_items = maxs[this.extension.max_recent_items || 0];
     let downloadFiles = [];
     let downloadFilesLength = 0;
 
+    const cancellable = this._cancellable ?? null;
     let directory = Gio.File.new_for_path(path);
     let enumerator = null;
     try {
-      enumerator = directory.enumerate_children(
+      enumerator = await directory.enumerate_children_async(
         [
           Gio.FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,
           Gio.FILE_ATTRIBUTE_STANDARD_NAME,
@@ -485,207 +482,65 @@ export const Services = class {
           Gio.FILE_ATTRIBUTE_TIME_MODIFIED,
         ].join(','),
         Gio.FileQueryInfoFlags.NONE,
-        this._cancellable ?? null
+        GLib.PRIORITY_LOW,
+        cancellable
       );
 
-      let fileInfo;
-      while (
-        (fileInfo = enumerator.next_file(this._cancellable ?? null)) !== null
-      ) {
-        let fileName = fileInfo.get_name();
-        let fileModified = fileInfo.get_modification_time();
+      for (;;) {
+        const infos = await enumerator.next_files_async(
+          100,
+          GLib.PRIORITY_LOW,
+          cancellable
+        );
+        if (!infos.length) break;
 
-        let icon = 'file';
-        if (fileInfo.get_icon() && fileInfo.get_icon().names) {
-          icon =
-            this.extension.lookup_icon_from_names(fileInfo.get_icon().names) ??
-            icon;
-        }
+        infos.forEach((fileInfo) => {
+          let fileName = fileInfo.get_name();
 
-        downloadFiles.push({
-          index: 0,
-          name: fileName,
-          display: fileName,
-          icon: icon,
-          type: fileInfo.get_content_type(),
-          path: GLib.build_filenamev([path, fileName]),
-          date: fileModified ?? { tv_sec: 0 },
-          fileInfo: fileInfo,
+          let icon = 'file';
+          if (fileInfo.get_icon() && fileInfo.get_icon().names) {
+            icon =
+              this.extension.lookup_icon_from_names(
+                fileInfo.get_icon().names
+              ) ?? icon;
+          }
+
+          downloadFiles.push({
+            index: 0,
+            name: fileName,
+            display: fileName,
+            icon: icon,
+            type: fileInfo.get_content_type() ?? '',
+            path: GLib.build_filenamev([path, fileName]),
+            date: fileInfo.get_attribute_uint64(
+              Gio.FILE_ATTRIBUTE_TIME_MODIFIED
+            ),
+            fileInfo: fileInfo,
+          });
         });
       }
 
       downloadFilesLength = downloadFiles.length;
-      downloadFiles.sort((a, b) => {
-        return a.date.tv_sec > b.date.tv_sec ? -1 : 1;
-      });
+      downloadFiles.sort((a, b) => b.date - a.date);
 
-      let index = 0;
-      downloadFiles.forEach((f) => {
-        f.index = index++;
+      downloadFiles.forEach((f, index) => {
+        f.index = index;
       });
 
       downloadFiles.splice(max_recent_items);
       return [downloadFiles, downloadFilesLength];
     } catch (e) {
-      if (
-        this._cancellable?.is_cancelled() ||
-        (e?.matches && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-      ) {
-        return [[], 0];
+      if (!this._isCancelled(e)) {
+        console.error('d2da: services checkRecentFilesInFolder', e);
       }
-      console.error('d2da: services checkRecentFilesInFolder', e);
       return [[], 0];
     } finally {
-      try {
-        enumerator?.close(null);
-      } catch {
-        // ignore close error
-      }
+      enumerator?.close_async(GLib.PRIORITY_LOW, null).catch(() => {});
     }
-  }
-
-  /*
-  async _checkRecentFilesInFolder(path) {
-    console.log(`checking ${path}`);
-    let maxs = [5, 10, 15, 20, 25];
-    let max_recent_items = maxs[this.extension.max_recent_items || 0];
-
-    let downloadFiles = [];
-    let downloadFilesLength = 0;
-    try {
-      let [res, pid, in_fd, out_fd, err_fd] = GLib.spawn_async_with_pipes(
-        null,
-        ['/bin/ls', '-1t', `${path}`],
-        null,
-        0,
-        null
-      );
-
-      let out_reader = new Gio.DataInputStream({
-        base_stream: new Gio.UnixInputStream({ fd: out_fd }),
-      });
-
-      let idx = 0;
-      for (let i = 0; i < 100 && idx < 30; i++) {
-        let [line, size] = out_reader.read_line_utf8(null);
-        if (line == null) break;
-        // const res =
-        //   /\s([a-zA-Z]{3})\s{1,3}([0-9]{1,3})\s{1,3}([0-9:]{4,8})\s{1,3}(.*)/.exec(
-        //     line
-        //   );
-        // if (res) {
-        let fileName = line.trim();
-        const fileStat = {
-          name: fileName,
-        };
-        if (fileStat.name && (fileStat.name == '.' || fileStat.name == '..'))
-          continue;
-        fileStat.index = idx++;
-
-        const file = Gio.File.new_for_path(
-          GLib.build_filenamev([path, fileName])
-        );
-        const fileInfo = file.query_info(
-          'standard::*,unix::uid',
-          Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
-          null
-        );
-
-        if (file && fileInfo && fileStat.index < max_recent_items) {
-          downloadFiles.push({
-            index: fileStat.index,
-            name: fileStat.name,
-            display: fileInfo.get_display_name(),
-            path: file.get_path(),
-            icon: this.extension.lookup_icon_from_names(fileInfo.get_icon().get_names()) ?? 'file',
-            type: fileInfo.get_content_type(),
-            date: fileStat.date ?? '',
-          });
-        }
-        downloadFilesLength++;
-        // }
-      }
-    } catch (err) {
-      console.log(err);
-    }
-
-    return [downloadFiles, downloadFilesLength];
-  }
-  */
-
-  async checkRecentFilesFromRecentManager() {
-    console.log('checking recent manager');
-    let maxs = [5, 8, 10, 12, 15, 20, 25];
-    let max_recent_items = maxs[this.extension.max_recent_items || 0];
-
-    let recentFiles = [];
-    let recentFilesLength = 0;
-
-    try {
-      await trySpawnCommandLine(
-        `/usr/bin/env -S gjs -m "${this.extension.path}/apps/recents.js"`
-      );
-    } catch (err) {
-      console.log(err);
-    }
-
-    // const recentsPath = tempPath('recents.txt');
-    const recentsPath = '/tmp/recents.txt';
-
-    let fn = Gio.File.new_for_path(recentsPath);
-    if (fn.query_exists(null)) {
-      try {
-        const [success, contents] = await fn.load_contents_async(
-          this._cancellable ?? null
-        );
-        const decoder = new TextDecoder();
-        let contentsString = decoder.decode(contents);
-        let idx = 0;
-        let lines = contentsString.split('\n');
-        lines.forEach((l) => {
-          let res = l.split('|');
-          if (res.length != 2) return;
-          const file = Gio.File.new_for_path(res[0]);
-          if (!file.query_exists(null)) {
-            console.log('not exists');
-            return;
-          }
-          if (recentFiles.length < max_recent_items) {
-            const fileStat = {
-              index: idx++,
-              name: file.get_basename(),
-              icon: res[1],
-              // icon: this.extension.lookup_icon_from_names([res[1]]) ?? 'file',
-              path: file.get_path(),
-              type: 'file',
-            };
-            recentFiles.push(fileStat);
-          }
-          recentFilesLength++;
-        });
-      } catch (err) {
-        if (
-          this._cancellable?.is_cancelled() ||
-          (err?.matches &&
-            err.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-        ) {
-          return [[], 0];
-        }
-        console.error('d2da: services load recents', err);
-      }
-    }
-
-    return Promise.resolve([recentFiles, recentFilesLength]);
   }
 
   async checkRecents() {
     // NOT YET READY
-    // try {
-    //   [this._recentFiles, this._recentFilesLength] =
-    //     await this.checkRecentFilesFromRecentManager();
-    // } catch (err) {
-    //   console.log(err);
-    // }
   }
 
   _debounceCheckRecents() {

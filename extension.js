@@ -148,7 +148,7 @@ const REACTIONS = Object.freeze({
   'blur-resolution': ['bms', 'blurred_bg', 'style', 'layout', 'animate'],
   'blur-background': ['bms', 'blurred_bg', 'style', 'layout', 'animate'],
   'pressure-sense': [],
-  'downloads-icon': ['layout', 'animate_refresh'],
+  'downloads-icon': ['downloads_setup', 'layout', 'animate_refresh'],
   'documents-icon': ['layout', 'animate_refresh'],
   'trash-icon': ['layout', 'animate_refresh'],
 });

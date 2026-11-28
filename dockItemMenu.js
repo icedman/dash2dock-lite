@@ -3,8 +3,7 @@
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import { trySpawnCommandLine } from './utils.js';
-// import { trySpawnCommandLine } from 'resource:///org/gnome/shell/misc/util.js';
+import { trySpawnArgv, fileExplorerArgv } from './utils.js';
 
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
@@ -67,7 +66,7 @@ export const DockItemList = GObject.registerClass(
             {
               index: -1,
               name: 'More...',
-              exec: `${file_explorer} ${f.folder}`,
+              exec: fileExplorerArgv(file_explorer, f.folder),
               icon: target._icon.icon_name,
               type: 'exec',
             },
@@ -177,10 +176,10 @@ export const DockItemList = GObject.registerClass(
         icon.connect('button-press-event', () => {
           // let path = Gio.File.new_for_path(`Downloads/${l.name}`).get_path();
           let path = l.path;
-          let cmd = `xdg-open "${path}"`;
+          let cmd = ['xdg-open', path];
 
           if (l.type.includes('directory')) {
-            cmd = `${file_explorer} "${path}"`;
+            cmd = fileExplorerArgv(file_explorer, path);
           }
           if (l.type.includes('exec')) {
             cmd = l.exec;
@@ -189,7 +188,7 @@ export const DockItemList = GObject.registerClass(
           this.visible = false;
           this.dock._maybeBounce(this._target);
 
-          trySpawnCommandLine(cmd).catch((err) => {
+          trySpawnArgv(cmd).catch((err) => {
             console.log(err);
           });
         });

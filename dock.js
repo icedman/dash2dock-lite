@@ -192,7 +192,11 @@ export let Dock = GObject.registerClass(
           ...(this._extraIcons?.get_children() ?? []),
           Compat.getDashShowAppsIcon(this.dash),
         ].forEach((c) => {
-          if (c) this._cleanupIcon(c);
+          if (!c) return;
+          // also items _inspectIcon() never saw (hidden, not laid out yet)
+          this._guardIconRebuild(c.child?.icon);
+          this._guardIconRebuild(c.icon);
+          this._cleanupIcon(c);
         });
 
         // Shell's Dash disconnects its AppSystem/AppFavorites/overview
@@ -704,6 +708,22 @@ export let Dock = GObject.registerClass(
       return Compat.getStIcon(appwell);
     }
 
+    // Shell's BaseIcon rebuilds its St.Icon from vfunc_style_changed() when
+    // _iconBin is empty. While a BaseIcon is being destroyed its _iconBin is
+    // empty after the St.Icon goes, so any restyle landing then (hover change
+    // as icons vanish under the pointer, etc.) re-adds a child mid-teardown
+    // and Clutter aborts the whole shell:
+    //   clutter_actor_destroy_all_children: n_children < prev_n_children
+    // A widget's 'destroy' handlers run before its children are destroyed,
+    // so stop rebuilds there. Covers recreateDash() and single-item removal.
+    _guardIconRebuild(baseIcon) {
+      if (!baseIcon || baseIcon._d2daRebuildGuard) return;
+      if (typeof baseIcon._createIconTexture !== 'function') return;
+      baseIcon._d2daRebuildGuard = baseIcon.connect('destroy', () => {
+        baseIcon._createIconTexture = () => {};
+      });
+    }
+
     _inspectIcon(c) {
       if (!c.visible) return false;
 
@@ -743,6 +763,7 @@ export let Dock = GObject.registerClass(
 
       /* ShowAppsIcon */
       if (c.icon /* BaseIcon or old IconGrid */) {
+        this._guardIconRebuild(c.icon);
         let stIcon = Compat.getStIcon(c) ?? c.icon.icon;
         if (stIcon) {
           c._icon = stIcon;
@@ -761,6 +782,7 @@ export let Dock = GObject.registerClass(
         let appwell = c.child;
         let stIcon = null;
         if (appwell.icon /* BaseIcon or old IconGrid */) {
+          this._guardIconRebuild(appwell.icon);
           stIcon = Compat.getStIcon(appwell) ?? appwell.icon.icon;
         }
         if (stIcon) {

@@ -87,15 +87,20 @@ export const isInRect = (r, p, pad) => {
   return px + pad >= x1 && px - pad < x2 && py + pad >= y1 && py - pad < y2;
 };
 
-export const trySpawnCommandLine = function (cmd) {
+// argv, never a command line: file names must not be parsed for quotes or flags
+export const trySpawnArgv = function (argv) {
   return new Promise((resolve, reject) => {
     try {
-      GLib.spawn_command_line_async(cmd);
+      GLib.spawn_async(null, argv, null, GLib.SpawnFlags.SEARCH_PATH, null);
       resolve();
     } catch (err) {
       reject(err);
     }
   });
+};
+
+export const fileExplorerArgv = function (fileExplorer, path) {
+  return [...GLib.shell_parse_argv(fileExplorer)[1], path];
 };
 
 export const getDownloadsDir = () => {

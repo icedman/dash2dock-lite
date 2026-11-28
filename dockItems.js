@@ -5,9 +5,7 @@ import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
-import { trySpawnCommandLine } from './utils.js';
 
-// import { trySpawnCommandLine } from 'resource:///org/gnome/shell/misc/util.js';
 
 import { Dash } from 'resource:///org/gnome/shell/ui/dash.js';
 

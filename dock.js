@@ -79,14 +79,12 @@ export let Dock = GObject.registerClass(
       this.add_child(this._background);
 
       // for blur-my-shell
-      this._slider = {
-        // connect: () => false,
-        get_child: () => {
-          return this;
-        },
-        get_parent: () => {
-          return this;
-        },
+      this._slider = new St.Bin();
+      this._slider.get_child = () => {
+        return this;
+      };
+      this._slider.get_parent = () => {
+        return this;
       };
 
       // pretend to be Dash-to-Dock
@@ -175,7 +173,10 @@ export let Dock = GObject.registerClass(
         this.dwell.destroy();
         this.struts = null;
         this.dwell = null;
-        this._slider = null;
+        if (this._slider) {
+          this._slider.destroy();
+          this._slider = null;
+        }
       }
       super.destroy();
     }
@@ -489,7 +490,13 @@ export let Dock = GObject.registerClass(
       this.Dash = Dash;
       let dash = new Dash();
       live('dash', 1);
-      dash.connect('destroy', () => live('dash', -1));
+      dash.connect('destroy', () => {
+        live('dash', -1);
+        if (this.dash === dash) {
+          this.dash = null;
+          this.cancelAnimations();
+        }
+      });
 
       Compat.setupDashProxy(dash);
 
@@ -1207,6 +1214,10 @@ export let Dock = GObject.registerClass(
     }
 
     relayout(force = false) {
+      if (this._destroyed) {
+        return false;
+      }
+
       if (!force && !this._needsLayout && this._icons) {
         return true;
       }
@@ -1215,8 +1226,14 @@ export let Dock = GObject.registerClass(
         this._preferred = null;
       }
 
-      if (!this.dash || !Compat.getDashContainer(this.dash)) {
-        this._needsLayout = true;
+      try {
+        if (!this.dash || !Compat.getDashContainer(this.dash)) {
+          this._needsLayout = true;
+          return false;
+        }
+      } catch (err) {
+        this._needsLayout = false;
+        this.cancelAnimations();
         return false;
       }
       Compat.setDashLayoutDirection(this.dash, this.extension.apps_icon_front);
@@ -1508,41 +1525,58 @@ export let Dock = GObject.registerClass(
     }
 
     animate(dt = 15) {
-      if (this._preview) {
-        let p = null;
-
-        if (this._icons && this._icons.length) {
-          let icon = this._icons[this._icons.length >> 1];
-          p = icon._icon.get_transformed_position();
-          let s = icon._icon.get_transformed_size();
-          p[0] += s[0] / 2;
-          p[1] += s[1] / 2;
-        }
-
-        if (!p) {
-          p = this.dash.get_transformed_position();
-          p[0] += this.dash.width / 2;
-          p[1] += this.dash.height / 2;
-        }
-
-        this.simulated_pointer = p;
-        this._preview--;
+      if (this._destroyed || !this.dash || !this.animator) {
+        this.cancelAnimations();
+        return;
       }
 
-      //! add layout here instead of at the
-      this.animator.animate(dt);
+      try {
+        if (this._preview) {
+          let p = null;
 
-      // hack to mitigate jerkiness when a new icon is inserted
-      if (!this._pauseBounce || this._pauseBounce <= 0) {
-        while (this._fast_forward && this._fast_forward-- > 0) {
-          this.animate(dt);
-          this.dash.opacity = 0;
+          if (this._icons && this._icons.length) {
+            let icon = this._icons[this._icons.length >> 1];
+            if (icon?._icon) {
+              p = icon._icon.get_transformed_position();
+              let s = icon._icon.get_transformed_size();
+              p[0] += s[0] / 2;
+              p[1] += s[1] / 2;
+            }
+          }
+
+          if (!p && this.dash) {
+            p = this.dash.get_transformed_position();
+            p[0] += this.dash.width / 2;
+            p[1] += this.dash.height / 2;
+          }
+
+          this.simulated_pointer = p;
+          this._preview--;
         }
-      }
-      this.simulated_pointer = null;
 
-      if (this._pauseBounce && this._pauseBounce > 0) {
-        this._pauseBounce -= dt;
+        //! add layout here instead of at the
+        this.animator.animate(dt);
+
+        // hack to mitigate jerkiness when a new icon is inserted
+        if (!this._pauseBounce || this._pauseBounce <= 0) {
+          while (this._fast_forward && this._fast_forward-- > 0) {
+            this.animate(dt);
+            if (this.dash) {
+              this.dash.opacity = 0;
+            }
+          }
+        }
+        this.simulated_pointer = null;
+
+        if (this._pauseBounce && this._pauseBounce > 0) {
+          this._pauseBounce -= dt;
+        }
+      } catch (err) {
+        if (this._destroyed || !this.dash || `${err}`.includes('disposed')) {
+          this.cancelAnimations();
+        } else {
+          console.error('d2da: animate', err);
+        }
       }
     }
 
@@ -1560,6 +1594,9 @@ export let Dock = GObject.registerClass(
     }
 
     _beginAnimation(caller) {
+      if (this._destroyed || !this.dash) {
+        return;
+      }
       if (this.extension.debug_visual) {
         this.add_style_class_name('hi');
         this.struts?.add_style_class_name('hi');
@@ -1642,10 +1679,23 @@ export let Dock = GObject.registerClass(
     }
 
     cancelAnimations() {
-      this.extension._hiTimer.cancel(this._animationSeq);
+      if (this.extension?._hiTimer) {
+        this.extension._hiTimer.cancel(this._animationSeq);
+        if (this.autohider) {
+          this.extension._hiTimer.cancel(this.autohider._animationSeq);
+        }
+      }
       this._animationSeq = null;
-      this.extension._hiTimer.cancel(this.autohider._animationSeq);
-      this.autohider._animationSeq = null;
+      if (this.autohider) {
+        this.autohider._animationSeq = null;
+      }
+
+      if (this.extension?._loTimer) {
+        this.extension._loTimer.cancel(this.debounceEndSeq);
+        this.extension._loTimer.cancel(this._debounceBeginAnimateSeq);
+      }
+      this.debounceEndSeq = null;
+      this._debounceBeginAnimateSeq = null;
     }
 
     _updateFocusedIcon() {

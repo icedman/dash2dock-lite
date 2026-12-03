@@ -490,7 +490,13 @@ export let Dock = GObject.registerClass(
       this.Dash = Dash;
       let dash = new Dash();
       live('dash', 1);
-      dash.connect('destroy', () => live('dash', -1));
+      dash.connect('destroy', () => {
+        live('dash', -1);
+        if (this.dash === dash) {
+          this.dash = null;
+          this.cancelAnimations();
+        }
+      });
 
       Compat.setupDashProxy(dash);
 
@@ -1208,6 +1214,10 @@ export let Dock = GObject.registerClass(
     }
 
     relayout(force = false) {
+      if (this._destroyed) {
+        return false;
+      }
+
       if (!force && !this._needsLayout && this._icons) {
         return true;
       }
@@ -1222,7 +1232,8 @@ export let Dock = GObject.registerClass(
           return false;
         }
       } catch (err) {
-        this._needsLayout = true;
+        this._needsLayout = false;
+        this.cancelAnimations();
         return false;
       }
       Compat.setDashLayoutDirection(this.dash, this.extension.apps_icon_front);
@@ -1514,7 +1525,8 @@ export let Dock = GObject.registerClass(
     }
 
     animate(dt = 15) {
-      if (!this.dash) {
+      if (this._destroyed || !this.dash || !this.animator) {
+        this.cancelAnimations();
         return;
       }
 
@@ -1560,7 +1572,11 @@ export let Dock = GObject.registerClass(
           this._pauseBounce -= dt;
         }
       } catch (err) {
-        // Safe guard against disposed actors during teardown
+        if (this._destroyed || !this.dash || `${err}`.includes('disposed')) {
+          this.cancelAnimations();
+        } else {
+          console.error('d2da: animate', err);
+        }
       }
     }
 
@@ -1578,6 +1594,9 @@ export let Dock = GObject.registerClass(
     }
 
     _beginAnimation(caller) {
+      if (this._destroyed || !this.dash) {
+        return;
+      }
       if (this.extension.debug_visual) {
         this.add_style_class_name('hi');
         this.struts?.add_style_class_name('hi');

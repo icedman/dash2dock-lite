@@ -152,7 +152,7 @@ export let Dock = GObject.registerClass(
           this._icons = null;
         }
 
-        this.remove_child(this.dash);
+        this.dash.destroy();
         this.dash = null;
         this._trashIcon = null;
         this._recentFilesIcon = null;
@@ -286,16 +286,16 @@ export let Dock = GObject.registerClass(
           effect = new TintEffect({
             name: 'color',
             color: this.extension.icon_effect_color,
+            path: this.extension.path,
           });
-          effect.preload(this.extension.path);
           break;
         }
         case 2: {
           effect = new MonochromeEffect({
             name: 'color',
             color: this.extension.icon_effect_color,
+            path: this.extension.path,
           });
-          effect.preload(this.extension.path);
           break;
         }
       }

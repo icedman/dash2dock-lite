@@ -10,6 +10,8 @@
 
 # Next Release
 
+* add Gnome 51 support
+* port the icon effects to the Cogl Snippet shader API
 * Bug fixes
 
 # Release 84

@@ -6,6 +6,7 @@ import * as Compat from './compat.js';
 
 import Shell from 'gi://Shell';
 import GObject from 'gi://GObject';
+import GLib from 'gi://GLib';
 import Clutter from 'gi://Clutter';
 import Graphene from 'gi://Graphene';
 import St from 'gi://St';
@@ -1585,9 +1586,16 @@ export let Dock = GObject.registerClass(
       this.animationInterval = this.extension.animationInterval;
       if (this.extension._hiTimer) {
         if (!this._animationSeq) {
+          this._lastFrameUs = null;
           this._animationSeq = this.extension._hiTimer.runLoop(
             (s) => {
-              this.animate(s._delay);
+              const now = GLib.get_monotonic_time();
+              // Account for late callbacks without jumping after a long stall.
+              const dt = this._lastFrameUs === null
+                ? s._delay
+                : Math.min((now - this._lastFrameUs) / 1000, 2 * s._delay);
+              this._lastFrameUs = now;
+              this.animate(dt);
             },
             this.animationInterval,
             'animationTimer'
@@ -1606,6 +1614,7 @@ export let Dock = GObject.registerClass(
       }
 
       this._updateFocusedIcon();
+      this._lastFrameUs = null;
 
       if (this.extension._hiTimer) {
         this.extension._hiTimer.cancel(this._animationSeq);

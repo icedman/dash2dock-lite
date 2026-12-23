@@ -47,6 +47,7 @@ import {
 import { schemaId, SettingsKeys } from './preferences/keys.js';
 
 const SERVICES_UPDATE_INTERVAL = 2500;
+const EMPTY_DASH_RECOVERY_COOLDOWN_USEC = 10_000_000;
 
 const ANIM_ICON_QUALITY = 2.0;
 const ANIM_INTERVAL = 15;
@@ -981,6 +982,56 @@ export default class Dash2DockLiteExt extends Extension {
     this.animate();
   }
 
+  _recoverEmptyDashes() {
+    const favorites = this._appFavorites?.getFavoriteMap?.() ?? {};
+    const runningApps = this._appSystem?.get_running?.() ?? [];
+    const hasExpectedApps =
+      Object.keys(favorites).length > 0 ||
+      (!this.favorites_only && runningApps.length > 0);
+    if (!hasExpectedApps) return;
+
+    const now = GLib.get_monotonic_time();
+
+    this.docks?.forEach((dock) => {
+      const dash = dock?.dash;
+      if (!dash || typeof dash._redisplay !== 'function') return;
+
+      try {
+        const dashBox = Compat.getDashBox(dash);
+        if (!dashBox) return;
+
+        const hasAppIcons = () =>
+          dashBox.get_children().some((item) => item?.child?.app);
+        if (hasAppIcons()) {
+          dock._emptyDashRecoveryAt = 0;
+          return;
+        }
+
+        if (
+          dock._emptyDashRecoveryAt &&
+          now - dock._emptyDashRecoveryAt < EMPTY_DASH_RECOVERY_COOLDOWN_USEC
+        ) {
+          return;
+        }
+
+        dock._emptyDashRecoveryAt = now;
+        dash._redisplay();
+        if (!hasAppIcons()) {
+          console.warn('d2da: application dash remained empty after redisplay');
+          return;
+        }
+
+        dock._icons = null;
+        dock._needsLayout = true;
+        dock._findIcons();
+        dock._beginAnimation('recover-empty-dash');
+        console.warn('d2da: recovered an empty application dash');
+      } catch (err) {
+        console.error('d2da: failed to recover an empty application dash', err);
+      }
+    });
+  }
+
   _onCheckServices() {
     if (!this.services) return; // todo why does this happen?
     let now = GLib.get_monotonic_time();
@@ -993,6 +1044,7 @@ export default class Dash2DockLiteExt extends Extension {
     }
     this._lastServicesUpdate = now;
     this.services.update(elapsed);
+    this._recoverEmptyDashes();
   }
 
   _updateWidgetStyle() {

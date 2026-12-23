@@ -220,6 +220,7 @@ export let Dock = GObject.registerClass(
       this.opacity = 0;
       this.renderArea.opacity = 0;
       this.add_child(this.createDash());
+      this.dash?._redisplay?.();
       this._icons = null;
       this._trashIcon = null;
       this._recentFilesIcon = null;
@@ -256,6 +257,9 @@ export let Dock = GObject.registerClass(
       }
       this.animator.enable();
       this.addToChrome();
+      this.dash?._redisplay?.();
+      this._icons = null;
+      this._needsLayout = true;
       this.relayout(true);
       this._beginAnimation();
     }

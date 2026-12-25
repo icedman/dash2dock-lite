@@ -27,7 +27,6 @@ import Shell from 'gi://Shell';
 import Graphene from 'gi://Graphene';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import { tempPath, trySpawnCommandLine } from './utils.js';
 import { loadFile } from './utils.js';
 
 import { Timer } from './timer.js';
@@ -472,7 +471,14 @@ export default class Dash2DockLiteExt extends Extension {
         case 'msg-to-ext': {
           if (value.length) {
             try {
-              eval(value);
+              switch (value) {
+                case 'this.runDiagnostics()':
+                  this.runDiagnostics();
+                  break;
+                default:
+                  console.warn(`Ignoring unknown msg-to-ext command: ${value}`);
+                  break;
+              }
             } catch (err) {
               console.log(err);
             }

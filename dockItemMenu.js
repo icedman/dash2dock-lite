@@ -3,8 +3,7 @@
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import { trySpawnCommandLine } from './utils.js';
-// import { trySpawnCommandLine } from 'resource:///org/gnome/shell/misc/util.js';
+import { trySpawn, parseCommandLine } from './utils.js';
 
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
@@ -42,7 +41,10 @@ export const DockItemList = GObject.registerClass(
     }
 
     static createItem(dock, f) {
-      let file_explorer = dock.extension.file_explorer();
+      let file_explorer = parseCommandLine(dock.extension.file_explorer());
+      if (!file_explorer.length) {
+        file_explorer = ['nautilus', '--select'];
+      }
       let target = dock.createItem(f.path);
       target._onClick = () => {
         if (
@@ -62,7 +64,7 @@ export const DockItemList = GObject.registerClass(
             {
               index: -1,
               name: 'More...',
-              exec: `${file_explorer} ${f.folder}`,
+              argv: [...file_explorer, f.folder],
               icon: target._icon.icon_name,
               type: 'exec',
             },
@@ -133,7 +135,10 @@ export const DockItemList = GObject.registerClass(
       //   iconAdjust += 0.5;
       // }
 
-      let file_explorer = dock.extension.file_explorer();
+      let file_explorer = parseCommandLine(dock.extension.file_explorer());
+      if (!file_explorer.length) {
+        file_explorer = ['nautilus', '--select'];
+      }
 
       let icon_size = iconSize * iconAdjust;
       list.forEach((l) => {
@@ -170,23 +175,26 @@ export const DockItemList = GObject.registerClass(
         // label.set_scale(0.5, 0.5);
 
         icon.connect('button-press-event', () => {
-          // let path = Gio.File.new_for_path(`Downloads/${l.name}`).get_path();
           let path = l.path;
-          let cmd = `xdg-open "${path}"`;
-
-          if (l.type.includes('directory')) {
-            cmd = `${file_explorer} "${path}"`;
-          }
-          if (l.type.includes('exec')) {
-            cmd = l.exec;
+          let argv;
+          if (Array.isArray(l.argv)) {
+            argv = l.argv;
+          } else if (l.exec) {
+            argv = parseCommandLine(l.exec);
+          } else if (l.type?.includes('directory')) {
+            argv = [...file_explorer, path];
+          } else {
+            argv = ['xdg-open', path];
           }
 
           this.visible = false;
           this.dock._maybeBounce(this._target);
 
-          trySpawnCommandLine(cmd).catch((err) => {
-            console.log(err);
-          });
+          if (argv.length) {
+            trySpawn(argv).catch((err) => {
+              console.log(err);
+            });
+          }
         });
       });
 

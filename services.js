@@ -1,8 +1,12 @@
 'use strict';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import { tempPath, trySpawnCommandLine } from './utils.js';
-// import { trySpawnCommandLine } from 'resource:///org/gnome/shell/misc/util.js';
+import {
+  tempPath,
+  trySpawnAndWait,
+  escapeDesktopValue,
+  quoteDesktopExecArg,
+} from './utils.js';
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -138,17 +142,15 @@ export const Services = class {
       this._downloadsMonitor.disconnectObject(this);
       this._downloadsMonitor = null;
     }
-    this._downloadsUserDir = this.extension.downloads_path;
-    let fn = Gio.File.new_for_path(this._downloadsUserDir);
-    if (!fn.query_exists(null)) {
-      this._downloadsUserDir = null;
+    let downloadsPath = this.extension.downloads_path;
+    let fn = downloadsPath ? Gio.File.new_for_path(downloadsPath) : null;
+    if (!fn || !fn.query_exists(null)) {
+      downloadsPath =
+        GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) ||
+        GLib.build_filenamev([GLib.get_home_dir(), 'Downloads']);
     }
-    if (this._downloadsUserDir) {
-      this._downloadsDir = Gio.File.new_for_path(this._downloadsUserDir);
-    } else {
-      // fallback
-      this._downloadsDir = Gio.File.new_for_path('Downloads');
-    }
+    this._downloadsUserDir = downloadsPath;
+    this._downloadsDir = Gio.File.new_for_path(downloadsPath);
 
     this._downloadsMonitor = this._downloadsDir.monitor(
       Gio.FileMonitorFlags.WATCH_MOVES,
@@ -201,6 +203,11 @@ export const Services = class {
     )}-dash2dock-lite.desktop`;
     let mount_id = tempPath(appname);
     delete this._mounts[mount_id];
+    Object.keys(this._mounts).forEach((k) => {
+      if (this._mounts[k] === mount) {
+        delete this._mounts[k];
+      }
+    });
     this.extension.animate();
   }
 
@@ -211,19 +218,10 @@ export const Services = class {
   }
 
   setupTrashIcon() {
-    let extension_path = this.extension.path;
     let appname = `trash-dash2dock-lite.desktop`;
     let app_id = tempPath(appname);
     let fn = Gio.File.new_for_path(app_id);
-    let open_app = 'nautilus --select';
-
-    let trash_action = `${extension_path}/apps/empty-trash.sh`;
-    {
-      let fn = Gio.File.new_for_path('.local/share/Trash');
-      trash_action = `rm -rf "${fn.get_path()}"`;
-    }
-
-    let content = `[Desktop Entry]\nVersion=1.0\nTerminal=false\nType=Application\nName=Trash\nExec=${open_app} trash:///\nIcon=user-trash\nStartupWMClass=trash-dash2dock-lite\nActions=trash\n\n[Desktop Action trash]\nName=Empty Trash\nExec=${trash_action}\nTerminal=true\n`;
+    let content = `[Desktop Entry]\nVersion=1.0\nTerminal=false\nType=Application\nName=Trash\nExec=nautilus --select trash:///\nIcon=user-trash\nStartupWMClass=trash-dash2dock-lite\nActions=trash\n\n[Desktop Action trash]\nName=Empty Trash\nExec=gio trash --empty\nTerminal=true\n`;
     const [, etag] = fn.replace_contents(
       content,
       null,
@@ -235,15 +233,14 @@ export const Services = class {
 
   setupFolderIcon(name, title, icon, path) {
     // expand
-    let full_path = Gio.file_new_for_path(path).get_path();
-    let extension_path = this.extension.path;
+    let full_path = Gio.File.new_for_path(path).get_path();
     let appname = `${name}-dash2dock-lite.desktop`;
     let app_id = tempPath(appname);
     let fn = Gio.File.new_for_path(app_id);
     // let open_app = 'xdg-open';
     let open_app = 'nautilus --select';
 
-    let content = `[Desktop Entry]\nVersion=1.0\nTerminal=false\nType=Application\nName=${title}\nExec=${open_app} ${full_path}\nIcon=${icon}\nStartupWMClass=${name}-dash2dock-lite\n`;
+    let content = `[Desktop Entry]\nVersion=1.0\nTerminal=false\nType=Application\nName=${escapeDesktopValue(title)}\nExec=${open_app} ${quoteDesktopExecArg(full_path)}\nIcon=${escapeDesktopValue(icon)}\nStartupWMClass=${escapeDesktopValue(`${name}-dash2dock-lite`)}\n`;
     const [, etag] = fn.replace_contents(
       content,
       null,
@@ -254,18 +251,24 @@ export const Services = class {
   }
 
   setupFolderIcons() {
+    let downloads =
+      GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) ||
+      GLib.build_filenamev([GLib.get_home_dir(), 'Downloads']);
+    let documents =
+      GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOCUMENTS) ||
+      GLib.build_filenamev([GLib.get_home_dir(), 'Documents']);
     this.setupTrashIcon();
     this.setupFolderIcon(
       'downloads',
       'Downloads',
       'folder-downloads',
-      'Downloads'
+      downloads
     );
     this.setupFolderIcon(
       'documents',
       'Documents',
       'folder-documents',
-      'Documents'
+      documents
     );
   }
 
@@ -289,19 +292,22 @@ export const Services = class {
     let appname = `mount-${this._toSafeFileName(
       basename
     )}-dash2dock-lite.desktop`;
-    let fullpath = mount.get_default_location().get_path();
+    let location = mount.get_default_location();
+    if (!location) return;
+    let fullpath = location.get_path();
+    if (!fullpath) return;
     let icon = 'drive-harddisk-solidstate';
     if (mount.get_icon() && mount.get_icon().names) {
       icon =
         this.extension.lookup_icon_from_names(mount.get_icon().names) ?? icon;
     }
     let mount_exec = 'echo "not implemented"';
-    let unmount_exec = `umount ${fullpath}`;
+    let unmount_exec = `umount -- ${quoteDesktopExecArg(fullpath)}`;
     let mount_id = tempPath(appname);
     let fn = Gio.File.new_for_path(mount_id);
 
     if (!fn.query_exists(null)) {
-      let content = `[Desktop Entry]\nVersion=1.0\nTerminal=false\nType=Application\nName=${label}\nExec=xdg-open ${fullpath}\nIcon=${icon}\nStartupWMClass=mount-${this._toSafeFileName(
+      let content = `[Desktop Entry]\nVersion=1.0\nTerminal=false\nType=Application\nName=${escapeDesktopValue(label)}\nExec=xdg-open ${quoteDesktopExecArg(fullpath)}\nIcon=${escapeDesktopValue(icon)}\nStartupWMClass=mount-${this._toSafeFileName(
         basename
       )}-dash2dock-lite\nActions=unmount;\n\n[Desktop Action mount]\nName=Mount\nExec=${mount_exec}\n\n[Desktop Action unmount]\nName=Unmount\nExec=${unmount_exec}\n`;
       const [, etag] = fn.replace_contents(
@@ -408,6 +414,9 @@ export const Services = class {
     let downloadFilesLength = 0;
 
     let directory = Gio.File.new_for_path(path);
+    if (!directory.query_exists(null)) {
+      return [downloadFiles, downloadFilesLength];
+    }
     let enumerator = directory.enumerate_children(
       [
         Gio.FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,
@@ -534,29 +543,42 @@ export const Services = class {
     let recentFiles = [];
     let recentFilesLength = 0;
 
+    const recentsPath = tempPath('recents.json');
     try {
-      await trySpawnCommandLine(
-        `/usr/bin/env -S gjs -m "${this.extension.path}/apps/recents.js"`
-      );
+      await trySpawnAndWait([
+        '/usr/bin/env',
+        '-S',
+        'gjs',
+        '-m',
+        `${this.extension.path}/apps/recents.js`,
+        recentsPath,
+      ]);
     } catch (err) {
       console.log(err);
     }
 
-    // const recentsPath = tempPath('recents.txt');
-    const recentsPath = '/tmp/recents.txt';
-
     let fn = Gio.File.new_for_path(recentsPath);
     if (fn.query_exists(null)) {
       try {
-        const [success, contents] = await fn.load_contents_async(null);
+        const [ok, contents] = fn.load_contents(null);
+        if (!ok) {
+          return [recentFiles, recentFilesLength];
+        }
         const decoder = new TextDecoder();
-        let contentsString = decoder.decode(contents);
+        let entries = JSON.parse(decoder.decode(contents));
+        if (!Array.isArray(entries)) {
+          return [recentFiles, recentFilesLength];
+        }
         let idx = 0;
-        let lines = contentsString.split('\n');
-        lines.forEach((l) => {
-          let res = l.split('|');
-          if (res.length != 2) return;
-          const file = Gio.File.new_for_path(res[0]);
+        entries.forEach((entry) => {
+          if (
+            !entry ||
+            typeof entry.path !== 'string' ||
+            typeof entry.icon !== 'string'
+          ) {
+            return;
+          }
+          const file = Gio.File.new_for_path(entry.path);
           if (!file.query_exists(null)) {
             console.log('not exists');
             return;
@@ -565,7 +587,7 @@ export const Services = class {
             const fileStat = {
               index: idx++,
               name: file.get_basename(),
-              icon: res[1],
+              icon: entry.icon,
               // icon: this.extension.lookup_icon_from_names([res[1]]) ?? 'file',
               path: file.get_path(),
               type: 'file',
@@ -652,7 +674,7 @@ export const Services = class {
       }
     }
 
-    return 'Volume';
+    return name ?? 'Volume';
   }
 
   checkMounts() {

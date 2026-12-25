@@ -14,13 +14,53 @@ const pointer_wrapper = {
 };
 
 /**
- * Return a path in /tmp folder with a unique name
+ * Return a path in the user runtime directory (or a private temporary
+ * directory when no runtime directory is available) with a unique name.
  * @param {*} path
  * @returns {string}
  */
+let fallbackRuntimeDir = null;
+
 export const tempPath = (path) => {
-  let uuid = GLib.get_user_name(); // Main.overview.d2dl.uuid;
-  return `/tmp/${uuid}-${path}`;
+  let base = GLib.get_user_runtime_dir();
+  if (!base) {
+    if (!fallbackRuntimeDir) {
+      fallbackRuntimeDir = GLib.Dir.make_tmp('dash2dock-lite-XXXXXX');
+    }
+    base = fallbackRuntimeDir;
+  }
+  const dir = GLib.build_filenamev([base, 'dash2dock-lite']);
+  GLib.mkdir_with_parents(dir, 0o700);
+  return GLib.build_filenamev([dir, GLib.path_get_basename(path)]);
+};
+
+export const parseCommandLine = function (cmd) {
+  try {
+    const [ok, argv] = GLib.shell_parse_argv(cmd);
+    return ok ? argv : [];
+  } catch (err) {
+    return [];
+  }
+};
+
+export const escapeDesktopValue = function (value) {
+  return String(value)
+    .replace(/\\/g, '\\\\')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\t/g, '\\t');
+};
+
+export const quoteDesktopExecArg = function (value) {
+  const arg = String(value)
+    .replace(/[\x00-\x1f\x7f]/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/`/g, '\\`')
+    .replace(/\$/g, '\\$')
+    .replace(/%/g, '%%');
+  // The key file unescapes backslashes before the Exec parser sees them.
+  return escapeDesktopValue(`"${arg}"`);
 };
 
 export const getPointer = () => {
@@ -87,11 +127,36 @@ export const isInRect = (r, p, pad) => {
   return px + pad >= x1 && px - pad < x2 && py + pad >= y1 && py - pad < y2;
 };
 
-export const trySpawnCommandLine = function (cmd) {
+export const trySpawn = function (argv) {
   return new Promise((resolve, reject) => {
     try {
-      GLib.spawn_command_line_async(cmd);
+      const proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
+      proc.wait_async(null, (p, res) => {
+        try {
+          p.wait_finish(res);
+        } catch (err) {
+          console.log(err);
+        }
+      });
       resolve();
+    } catch (err) {
+      reject(err);
+    }
+  });
+};
+
+export const trySpawnAndWait = function (argv) {
+  return new Promise((resolve, reject) => {
+    try {
+      const proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
+      proc.wait_async(null, (p, res) => {
+        try {
+          p.wait_finish(res);
+          resolve(p.get_exit_status());
+        } catch (err) {
+          reject(err);
+        }
+      });
     } catch (err) {
       reject(err);
     }

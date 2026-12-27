@@ -5,6 +5,7 @@ import * as Fav from 'resource:///org/gnome/shell/ui/appFavorites.js';
 import * as Compat from './compat.js';
 
 import Shell from 'gi://Shell';
+import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Clutter from 'gi://Clutter';
 import Graphene from 'gi://Graphene';
@@ -29,6 +30,7 @@ import {
 } from './utils.js';
 
 const Point = Graphene.Point;
+
 
 export const DockPosition = {
   BOTTOM: 'bottom',
@@ -181,6 +183,10 @@ export let Dock = GObject.registerClass(
     }
 
     destroyDash() {
+      if (this._showDashId) {
+        GLib.source_remove(this._showDashId);
+        this._showDashId = 0;
+      }
       if (this.dash) {
         // the list may point at a downloads item that goes with the dash
         this._destroyList();
@@ -255,9 +261,53 @@ export let Dock = GObject.registerClass(
         this.add_child(this.createDash());
       }
       this.animator.enable();
+      this._fillDashHidden();
       this.addToChrome();
-      this.relayout(true);
-      this._beginAnimation();
+      // else once it is shown
+      if (!this._showDashId) {
+        this.relayout(true);
+        this._beginAnimation();
+      }
+    }
+
+    // Whenever a box gets a first or last child, the shell styles that child
+    // again with all it contains. For a dash that is filled on screen this
+    // adds up to a visible hang. So fill it hidden, then show it one icon at
+    // a time when the shell is idle, which lets frames through in between.
+    // None of this can be seen, as the dash itself is transparent.
+    _fillDashHidden() {
+      if (this._showDashId || !Compat.fillDash(this.dash)) return;
+      this.dash.hide();
+
+      let icons = null;
+      // the boxes mark their first and last children in idle callbacks of
+      // the same priority, which come first
+      this._showDashId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        if (!icons) {
+          this.relayout(true);
+          icons = this._findIcons().filter((icon) => icon.visible);
+          // not hide() and show(): the latter is the shell's own animation
+          icons.forEach((icon) => {
+            icon.visible = false;
+          });
+          return GLib.SOURCE_CONTINUE;
+        }
+
+        if (!this.dash.visible) {
+          this.dash.show();
+          return GLib.SOURCE_CONTINUE;
+        }
+
+        if (icons.length) {
+          icons.shift().visible = true;
+          return GLib.SOURCE_CONTINUE;
+        }
+
+        this._showDashId = 0;
+        this.relayout(true);
+        this._beginAnimation();
+        return GLib.SOURCE_REMOVE;
+      });
     }
 
     undock() {
@@ -1508,6 +1558,11 @@ export let Dock = GObject.registerClass(
     }
 
     animate(dt = 15) {
+      // the icons have no positions yet, see _fillDashHidden()
+      if (this._showDashId || !this.dash?.has_allocation()) {
+        return;
+      }
+
       if (this._preview) {
         let p = null;
 

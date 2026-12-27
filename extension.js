@@ -339,7 +339,13 @@ export default class Dash2DockLiteExt extends Extension {
       const timer = this._loTimer;
       configLoaded.then(() => {
         // unless disabled in the meantime
-        if (timer === this._loTimer) this.startUp();
+        if (timer !== this._loTimer) return;
+        // let a frame through first
+        this._startUpId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+          this._startUpId = 0;
+          this.startUp();
+          return GLib.SOURCE_REMOVE;
+        });
       });
       return;
     }
@@ -356,6 +362,9 @@ export default class Dash2DockLiteExt extends Extension {
       hi: this._hiTimer,
       lo: this._loTimer,
     };
+
+    if (this._startUpId) GLib.source_remove(this._startUpId);
+    this._startUpId = 0;
 
     this._timer?.shutdown();
     this._hiTimer?.shutdown();

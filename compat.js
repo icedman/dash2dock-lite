@@ -99,6 +99,24 @@ export function getAppId(appwell) {
 }
 
 /**
+ * Add the app icons to a Shell Dash right away. The Shell itself waits until
+ * the dash is on screen.
+ *
+ * @param {object} dash Shell Dash instance
+ * @returns {boolean} whether the dash was filled
+ */
+export function fillDash(dash) {
+  if (typeof dash?._redisplay !== 'function') return false;
+  try {
+    dash._redisplay();
+    return true;
+  } catch (err) {
+    console.error('d2da: fillDash', err);
+    return false;
+  }
+}
+
+/**
  * Robustly extract the St.Icon from a DashIcon/AppIcon or ShowAppsIcon instance.
  * Supports GNOME 50 (_iconBin.child), GNOME 46 (icon.icon), direct St.Icon, and
  * lazy texture creation (_createIconTexture).

@@ -286,7 +286,7 @@ export default class Dash2DockLiteExt extends Extension {
     this._style = new Style();
 
     this._enableSettings();
-    this._loadConfig().catch((err) => {
+    const configLoaded = this._loadConfig().catch((err) => {
       console.error('d2da: loadConfig', err);
     });
 
@@ -332,6 +332,17 @@ export default class Dash2DockLiteExt extends Extension {
     // this.startUp();
 
     console.log('dash2dock-lite enabled');
+
+    // During login the screen is still fading in, so set up the docks as soon
+    // as the config is read. Later, it would hold up frames on the desktop.
+    if (Compat.isShellStartingUp(Main.layoutManager)) {
+      const timer = this._loTimer;
+      configLoaded.then(() => {
+        // unless disabled in the meantime
+        if (timer === this._loTimer) this.startUp();
+      });
+      return;
+    }
 
     // to allow dynamic imports
     this._loTimer.runOnce(() => {

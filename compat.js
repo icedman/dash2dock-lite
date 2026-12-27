@@ -361,3 +361,12 @@ export function setOverviewDashVisibility(overviewDash, show, state = null) {
   }
 }
 
+/**
+ * Whether the shell is still in its startup animation, as during a login.
+ *
+ * @param {object} layoutManager - Main.layoutManager
+ * @returns {boolean}
+ */
+export function isShellStartingUp(layoutManager) {
+  return !!layoutManager?._startingUp;
+}

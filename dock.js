@@ -31,7 +31,6 @@ import {
 
 const Point = Graphene.Point;
 
-
 export const DockPosition = {
   BOTTOM: 'bottom',
   LEFT: 'left',
